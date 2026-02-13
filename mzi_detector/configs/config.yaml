@@ -43,7 +43,7 @@ augmentation:
 
 # Inference settings
 inference:
-  confidence_threshold: 0.5
+  confidence_threshold: 0.3
   nms_threshold: 0.4
 
 # Paths

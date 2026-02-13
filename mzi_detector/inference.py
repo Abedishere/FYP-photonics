@@ -194,7 +194,7 @@ def main():
                         help='Path to config file')
     parser.add_argument('--output', type=str, default='outputs/predictions',
                         help='Output directory for annotated images')
-    parser.add_argument('--threshold', type=float, default=0.5,
+    parser.add_argument('--threshold', type=float, default=0.3,
                         help='Confidence threshold')
     args = parser.parse_args()
 

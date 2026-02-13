@@ -149,7 +149,7 @@ def load_model(checkpoint_path, model_name='fasterrcnn', backbone='resnet50', nu
         Loaded model in eval mode
     """
     model = get_model(model_name, backbone, num_classes, pretrained=False)
-    checkpoint = torch.load(checkpoint_path, map_location=device)
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
     model.load_state_dict(checkpoint['model_state_dict'])
     model.to(device)
     model.eval()

@@ -196,7 +196,8 @@ def train(config_path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Train MZI component detector')
-    parser.add_argument('--config', type=str, default='configs/config.yaml',
+    default_config = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'configs', 'config.yaml')
+    parser.add_argument('--config', type=str, default=default_config,
                         help='Path to config file')
     args = parser.parse_args()
 
