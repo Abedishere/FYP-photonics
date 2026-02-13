@@ -1,0 +1,32 @@
+{
+  "image": "img.png",
+  "annotations": [
+    {
+      "category_id": 2,
+      "bbox": [
+        15,
+        55,
+        55,
+        100
+      ]
+    },
+    {
+      "category_id": 3,
+      "bbox": [
+        430,
+        55,
+        55,
+        100
+      ]
+    },
+    {
+      "category_id": 1,
+      "bbox": [
+        150,
+        45,
+        200,
+        120
+      ]
+    }
+  ]
+}

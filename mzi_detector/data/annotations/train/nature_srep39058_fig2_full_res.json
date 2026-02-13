@@ -1,0 +1,59 @@
+{
+  "image": "nature_srep39058_fig2_full_res.jpg",
+  "annotations": [
+    {
+      "category_id": 2,
+      "bbox": [
+        8,
+        570,
+        175,
+        45
+      ]
+    },
+    {
+      "category_id": 3,
+      "bbox": [
+        1395,
+        570,
+        170,
+        45
+      ]
+    },
+    {
+      "category_id": 1,
+      "bbox": [
+        540,
+        420,
+        500,
+        280
+      ]
+    },
+    {
+      "category_id": 1,
+      "bbox": [
+        180,
+        490,
+        360,
+        200
+      ]
+    },
+    {
+      "category_id": 1,
+      "bbox": [
+        1040,
+        490,
+        360,
+        200
+      ]
+    },
+    {
+      "category_id": 2,
+      "bbox": [
+        18,
+        1140,
+        230,
+        180
+      ]
+    }
+  ]
+}

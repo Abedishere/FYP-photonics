@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Virtual environment
+.venv/
+
+# IDE
+.idea/
+
+# Claude
+.claude/
+
+# Model checkpoints (large files)
+mzi_detector/outputs/checkpoints/*.pth
+
+# OS
+.DS_Store
+Thumbs.db
+nul
