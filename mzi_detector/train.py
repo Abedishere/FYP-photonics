@@ -5,14 +5,15 @@ Training script for MZI component detector.
 import os
 import yaml
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import StepLR, CosineAnnealingLR
 from tqdm import tqdm
 import argparse
 from datetime import datetime
 
-from dataset import MZIDataset, get_train_transforms, get_val_transforms, collate_fn
+from dataset import (MZIDataset, TiledMZIDataset, get_train_transforms,
+                     get_tile_train_transforms, get_val_transforms, collate_fn)
 from model import get_model
 
 
@@ -72,11 +73,15 @@ def train(config_path):
 
     # Create datasets
     image_size = tuple(config['data']['image_size'])
+    tile_size = config['training'].get('tile_size', 640)
+    tile_overlap = config['training'].get('tile_overlap', 0.3)
 
-    train_dataset = MZIDataset(
+    train_dataset = TiledMZIDataset(
         images_dir=os.path.join(data_dir, 'images/train'),
         annotations_dir=os.path.join(data_dir, 'annotations/train'),
-        transforms=get_train_transforms(image_size)
+        tile_size=tile_size,
+        tile_overlap=tile_overlap,
+        transforms=get_tile_train_transforms(),
     )
 
     val_dataset = MZIDataset(
@@ -85,15 +90,23 @@ def train(config_path):
         transforms=get_val_transforms(image_size)
     )
 
-    print(f"Training samples: {len(train_dataset)}")
+    print(f"Training tiles: {len(train_dataset)}")
     print(f"Validation samples: {len(val_dataset)}")
 
     # Create data loaders
     num_workers = config['training'].get('num_workers', 0)
+
+    # Weighted sampler so coupler tiles appear as often as heater tiles
+    sampler = WeightedRandomSampler(
+        weights=train_dataset.weights,
+        num_samples=len(train_dataset),
+        replacement=True,
+    )
+
     train_loader = DataLoader(
         train_dataset,
         batch_size=config['training']['batch_size'],
-        shuffle=True,
+        sampler=sampler,
         num_workers=num_workers,
         collate_fn=collate_fn,
         pin_memory=True if device.type == 'cuda' else False

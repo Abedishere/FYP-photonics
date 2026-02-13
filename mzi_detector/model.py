@@ -6,7 +6,7 @@ Uses pretrained backbones with Faster R-CNN for object detection.
 import torch
 import torchvision
 from torchvision.models.detection import FasterRCNN
-from torchvision.models.detection.rpn import AnchorGenerator
+from torchvision.models.detection.rpn import AnchorGenerator, RPNHead
 from torchvision.models.detection.faster_rcnn import FastRCNNPredictor
 from torchvision.models.detection import fasterrcnn_resnet50_fpn, fasterrcnn_resnet50_fpn_v2
 from torchvision.models.detection import retinanet_resnet50_fpn_v2
@@ -18,14 +18,16 @@ from torchvision.models import efficientnet_b0, EfficientNet_B0_Weights
 CLASS_NAMES = {
     0: 'background',
     1: 'heating_pad',
-    2: 'input_grating_coupler',
-    3: 'output_grating_coupler'
+    2: 'grating_coupler'
 }
 
 
-def get_fasterrcnn_resnet50(num_classes=4, pretrained=True):
+def get_fasterrcnn_resnet50(num_classes=3, pretrained=True):
     """
     Get Faster R-CNN with ResNet50-FPN backbone.
+
+    Anchor sizes tuned for small photonic components (grating couplers,
+    heater pads) which are often tiny and/or elongated.
 
     Args:
         num_classes: Number of classes (including background)
@@ -36,7 +38,23 @@ def get_fasterrcnn_resnet50(num_classes=4, pretrained=True):
     """
     # Load pretrained Faster R-CNN
     weights = "DEFAULT" if pretrained else None
+
     model = fasterrcnn_resnet50_fpn_v2(weights=weights)
+
+    # Replace anchor generator with smaller sizes + elongated aspect ratios
+    # for grating couplers and heating pads.  FPN has 5 feature levels.
+    anchor_sizes = ((8,), (16,), (32,), (64,), (128,))
+    anchor_aspect_ratios = ((0.25, 0.5, 1.0, 2.0, 4.0),) * len(anchor_sizes)
+    anchor_generator = AnchorGenerator(
+        sizes=anchor_sizes,
+        aspect_ratios=anchor_aspect_ratios,
+    )
+    model.rpn.anchor_generator = anchor_generator
+
+    # Rebuild the RPN head to match the new number of anchors per location
+    num_anchors = anchor_generator.num_anchors_per_location()[0]
+    in_channels = model.backbone.out_channels
+    model.rpn.head = RPNHead(in_channels, num_anchors)
 
     # Replace the classifier head for our number of classes
     in_features = model.roi_heads.box_predictor.cls_score.in_features
@@ -45,7 +63,7 @@ def get_fasterrcnn_resnet50(num_classes=4, pretrained=True):
     return model
 
 
-def get_fasterrcnn_custom_backbone(backbone_name='resnet50', num_classes=4, pretrained=True):
+def get_fasterrcnn_custom_backbone(backbone_name='resnet50', num_classes=3, pretrained=True):
     """
     Create Faster R-CNN with a custom backbone.
 
@@ -94,7 +112,7 @@ def get_fasterrcnn_custom_backbone(backbone_name='resnet50', num_classes=4, pret
     return model
 
 
-def get_retinanet(num_classes=4, pretrained=True):
+def get_retinanet(num_classes=3, pretrained=True):
     """
     Get RetinaNet with ResNet50-FPN backbone.
 
@@ -110,7 +128,7 @@ def get_retinanet(num_classes=4, pretrained=True):
     return model
 
 
-def get_model(model_name='fasterrcnn', backbone='resnet50', num_classes=4, pretrained=True):
+def get_model(model_name='fasterrcnn', backbone='resnet50', num_classes=3, pretrained=True):
     """
     Factory function to get detection model.
 
@@ -134,7 +152,7 @@ def get_model(model_name='fasterrcnn', backbone='resnet50', num_classes=4, pretr
         raise ValueError(f"Unsupported model: {model_name}")
 
 
-def load_model(checkpoint_path, model_name='fasterrcnn', backbone='resnet50', num_classes=4, device='cuda'):
+def load_model(checkpoint_path, model_name='fasterrcnn', backbone='resnet50', num_classes=3, device='cuda'):
     """
     Load a trained model from checkpoint.
 

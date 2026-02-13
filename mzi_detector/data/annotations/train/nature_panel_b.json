@@ -11,7 +11,7 @@
       ]
     },
     {
-      "category_id": 3,
+      "category_id": 2,
       "bbox": [
         1440,
         282,
@@ -146,7 +146,7 @@
       ]
     },
     {
-      "category_id": 3,
+      "category_id": 2,
       "bbox": [
         1440,
         202,
@@ -155,7 +155,7 @@
       ]
     },
     {
-      "category_id": 3,
+      "category_id": 2,
       "bbox": [
         1440,
         312,

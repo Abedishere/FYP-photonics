@@ -14,21 +14,150 @@ from albumentations.pytorch import ToTensorV2
 import argparse
 from pathlib import Path
 
+from torchvision.ops import batched_nms
+
 from model import load_model, CLASS_NAMES
 
 
-def get_inference_transform(image_size=(640, 640)):
-    """Get inference transforms."""
+def get_tile_transform():
+    """Get per-tile transform: just scale to [0..1], no resize."""
     return A.Compose([
-        A.Resize(image_size[0], image_size[1]),
-        A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+        A.Normalize(mean=(0, 0, 0), std=(1, 1, 1), max_pixel_value=255.0),
         ToTensorV2()
     ])
 
 
+def get_inference_transform(image_size=(640, 640)):
+    """Get whole-image inference transforms (scale to [0..1], no ImageNet mean/std)."""
+    return A.Compose([
+        A.Resize(image_size[0], image_size[1]),
+        A.Normalize(mean=(0, 0, 0), std=(1, 1, 1), max_pixel_value=255.0),
+        ToTensorV2()
+    ])
+
+
+def predict_tiled(model, image_path, device, confidence_threshold=0.3,
+                  tile_size=640, overlap=0.2, nms_threshold=0.4):
+    """
+    Run tiled inference on a single image.
+
+    Slides overlapping windows across the full-resolution image, runs the
+    detector on each tile, maps boxes back to global coordinates, and
+    merges duplicates with batched NMS.
+
+    Args:
+        model: Trained detection model
+        image_path: Path to input image
+        device: Device to run on
+        confidence_threshold: Minimum confidence for detections
+        tile_size: Size of each square tile (pixels)
+        overlap: Fractional overlap between adjacent tiles (0..1)
+        nms_threshold: IoU threshold for cross-tile NMS
+
+    Returns:
+        Dictionary with boxes, labels, scores, and class names
+    """
+    image = Image.open(image_path).convert('RGB')
+    original_size = image.size  # (width, height)
+    image_np = np.array(image)
+    img_h, img_w = image_np.shape[:2]
+
+    stride = int(tile_size * (1 - overlap))
+    tile_transform = get_tile_transform()
+
+    all_boxes = []
+    all_labels = []
+    all_scores = []
+
+    model.eval()
+
+    # Slide tiles across the image
+    for y0 in range(0, img_h, stride):
+        for x0 in range(0, img_w, stride):
+            x1 = min(x0 + tile_size, img_w)
+            y1 = min(y0 + tile_size, img_h)
+            # Adjust origin so the tile is always tile_size when possible
+            x0_adj = max(0, x1 - tile_size)
+            y0_adj = max(0, y1 - tile_size)
+
+            tile = image_np[y0_adj:y1, x0_adj:x1]
+
+            # Resize tile to tile_size x tile_size for the model
+            tile_resized = cv2.resize(tile, (tile_size, tile_size))
+            transformed = tile_transform(image=tile_resized)
+            input_tensor = transformed['image'].unsqueeze(0).to(device)
+
+            with torch.no_grad():
+                outputs = model(input_tensor)
+
+            output = outputs[0]
+            boxes = output['boxes'].cpu().numpy()
+            labels = output['labels'].cpu().numpy()
+            scores = output['scores'].cpu().numpy()
+
+            # Filter by confidence
+            mask = scores >= confidence_threshold
+            boxes = boxes[mask]
+            labels = labels[mask]
+            scores = scores[mask]
+
+            if len(boxes) == 0:
+                continue
+
+            # Scale boxes from tile_size coords back to actual tile pixel size
+            actual_tw = x1 - x0_adj
+            actual_th = y1 - y0_adj
+            boxes[:, [0, 2]] *= actual_tw / tile_size
+            boxes[:, [1, 3]] *= actual_th / tile_size
+
+            # Shift to global coordinates
+            boxes[:, [0, 2]] += x0_adj
+            boxes[:, [1, 3]] += y0_adj
+
+            all_boxes.append(boxes)
+            all_labels.append(labels)
+            all_scores.append(scores)
+
+    if len(all_boxes) == 0:
+        return {
+            'boxes': np.zeros((0, 4)),
+            'labels': np.array([], dtype=np.int64),
+            'scores': np.array([]),
+            'class_names': [],
+            'original_size': original_size,
+        }
+
+    all_boxes = np.concatenate(all_boxes)
+    all_labels = np.concatenate(all_labels)
+    all_scores = np.concatenate(all_scores)
+
+    # Merge overlapping detections with batched NMS (per class)
+    keep = batched_nms(
+        torch.as_tensor(all_boxes, dtype=torch.float32),
+        torch.as_tensor(all_scores, dtype=torch.float32),
+        torch.as_tensor(all_labels, dtype=torch.int64),
+        iou_threshold=nms_threshold,
+    ).numpy()
+
+    all_boxes = all_boxes[keep]
+    all_labels = all_labels[keep]
+    all_scores = all_scores[keep]
+
+    class_names = [CLASS_NAMES.get(label, 'unknown') for label in all_labels]
+
+    result = {
+        'boxes': all_boxes,
+        'labels': all_labels,
+        'scores': all_scores,
+        'class_names': class_names,
+        'original_size': original_size,
+    }
+    return _split_grating_couplers(result)
+
+
 def predict(model, image_path, transform, device, confidence_threshold=0.5):
     """
-    Run inference on a single image.
+    Run inference on a single image (whole-image resize, no tiling).
 
     Args:
         model: Trained detection model
@@ -78,13 +207,62 @@ def predict(model, image_path, transform, device, confidence_threshold=0.5):
     # Get class names
     class_names = [CLASS_NAMES.get(label, 'unknown') for label in labels]
 
-    return {
+    result = {
         'boxes': boxes,
         'labels': labels,
         'scores': scores,
         'class_names': class_names,
         'original_size': original_size
     }
+    return _split_grating_couplers(result)
+
+
+def _split_grating_couplers(predictions):
+    """
+    Post-processing: split generic 'grating_coupler' detections into
+    'input_grating_coupler' (leftmost) and 'output_grating_coupler' (rightmost)
+    based on x-position of each detection's center.
+
+    If there are multiple grating coupler detections, the left half (by
+    median x-center) become input and the right half become output.
+    """
+    if len(predictions['boxes']) == 0:
+        return predictions
+
+    class_names = list(predictions['class_names'])
+    boxes = predictions['boxes']
+
+    gc_indices = [i for i, name in enumerate(class_names)
+                  if name == 'grating_coupler']
+
+    if len(gc_indices) == 0:
+        return predictions
+
+    # Compute x-center for each GC detection
+    gc_x_centers = []
+    for i in gc_indices:
+        x_center = (boxes[i][0] + boxes[i][2]) / 2
+        gc_x_centers.append(x_center)
+
+    # Split by median x-center
+    median_x = np.median(gc_x_centers)
+
+    for i, xc in zip(gc_indices, gc_x_centers):
+        if xc <= median_x:
+            class_names[i] = 'input_grating_coupler'
+        else:
+            class_names[i] = 'output_grating_coupler'
+
+    # If only one GC detection, keep it as the side it's on relative to image center
+    if len(gc_indices) == 1:
+        img_center_x = predictions['original_size'][0] / 2
+        if gc_x_centers[0] <= img_center_x:
+            class_names[gc_indices[0]] = 'input_grating_coupler'
+        else:
+            class_names[gc_indices[0]] = 'output_grating_coupler'
+
+    predictions['class_names'] = class_names
+    return predictions
 
 
 def draw_predictions(image_path, predictions, output_path=None):
@@ -99,11 +277,12 @@ def draw_predictions(image_path, predictions, output_path=None):
     Returns:
         Annotated image (numpy array)
     """
-    # Define colors for each class (BGR format)
+    # Define colors for each class (RGB format)
     COLORS = {
-        'heating_pad': (0, 255, 0),           # Green
-        'input_grating_coupler': (255, 0, 0),  # Blue
-        'output_grating_coupler': (0, 0, 255)  # Red
+        'heating_pad': (0, 255, 0),              # Green
+        'grating_coupler': (255, 0, 255),        # Magenta
+        'input_grating_coupler': (255, 0, 0),    # Red
+        'output_grating_coupler': (0, 0, 255),   # Blue
     }
 
     # Load image
@@ -196,6 +375,12 @@ def main():
                         help='Output directory for annotated images')
     parser.add_argument('--threshold', type=float, default=0.3,
                         help='Confidence threshold')
+    parser.add_argument('--no-tile', action='store_true',
+                        help='Disable tiled inference (use whole-image resize instead)')
+    parser.add_argument('--tile-size', type=int, default=640,
+                        help='Tile size in pixels for tiled inference')
+    parser.add_argument('--tile-overlap', type=float, default=0.2,
+                        help='Overlap fraction between tiles (0..1)')
     args = parser.parse_args()
 
     # Load config
@@ -222,13 +407,15 @@ def main():
         device=device
     )
 
-    # Setup transforms
+    # Setup transforms (only used for non-tiled mode)
     image_size = tuple(config['data']['image_size'])
     transform = get_inference_transform(image_size)
 
+    nms_threshold = config.get('inference', {}).get('nms_threshold', 0.4)
+
     # Process images
     image_path = Path(args.image)
-    output_dir = Path(args.output)
+    output_dir = Path(os.path.join(base_dir, args.output))
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if image_path.is_dir():
@@ -236,13 +423,23 @@ def main():
     else:
         image_files = [image_path]
 
-    print(f"\nProcessing {len(image_files)} image(s)...")
+    mode = "whole-image" if args.no_tile else f"tiled ({args.tile_size}px, {args.tile_overlap:.0%} overlap)"
+    print(f"\nProcessing {len(image_files)} image(s) [{mode}]...")
 
     for img_file in image_files:
         print(f"\nProcessing: {img_file}")
 
         # Run prediction
-        predictions = predict(model, img_file, transform, device, args.threshold)
+        if args.no_tile:
+            predictions = predict(model, img_file, transform, device, args.threshold)
+        else:
+            predictions = predict_tiled(
+                model, img_file, device,
+                confidence_threshold=args.threshold,
+                tile_size=args.tile_size,
+                overlap=args.tile_overlap,
+                nms_threshold=nms_threshold,
+            )
 
         # Print results
         print(f"  Found {len(predictions['boxes'])} components:")
