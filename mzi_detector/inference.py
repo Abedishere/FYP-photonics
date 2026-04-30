@@ -36,8 +36,8 @@ def get_inference_transform(image_size=(640, 640)):
     ])
 
 
-def predict_tiled(model, image_path, device, confidence_threshold=0.3,
-                  tile_size=640, overlap=0.2, nms_threshold=0.4):
+def predict_tiled(model, image_path, device, confidence_threshold=0.5,
+                  tile_size=640, overlap=0.2, nms_threshold=0.3):
     """
     Run tiled inference on a single image.
 
@@ -145,14 +145,13 @@ def predict_tiled(model, image_path, device, confidence_threshold=0.3,
 
     class_names = [CLASS_NAMES.get(label, 'unknown') for label in all_labels]
 
-    result = {
+    return {
         'boxes': all_boxes,
         'labels': all_labels,
         'scores': all_scores,
         'class_names': class_names,
         'original_size': original_size,
     }
-    return _split_grating_couplers(result)
 
 
 def predict(model, image_path, transform, device, confidence_threshold=0.5):
@@ -207,65 +206,204 @@ def predict(model, image_path, transform, device, confidence_threshold=0.5):
     # Get class names
     class_names = [CLASS_NAMES.get(label, 'unknown') for label in labels]
 
-    result = {
+    return {
         'boxes': boxes,
         'labels': labels,
         'scores': scores,
         'class_names': class_names,
         'original_size': original_size
     }
-    return _split_grating_couplers(result)
 
 
-def _split_grating_couplers(predictions):
+def _merge_overlapping_boxes(predictions, iou_merge_threshold=0.5):
     """
-    Post-processing: split generic 'grating_coupler' detections into
-    'input_grating_coupler' (leftmost) and 'output_grating_coupler' (rightmost)
-    based on x-position of each detection's center.
+    Merge overlapping same-class detections into single bounding boxes.
 
-    If there are multiple grating coupler detections, the left half (by
-    median x-center) become input and the right half become output.
+    When tiled inference detects the same large object (e.g. a bond pad array)
+    across multiple tiles, NMS may leave several partially-overlapping boxes.
+    This step unions them into one box per connected cluster.
+
+    Args:
+        predictions: Predictions dictionary
+        iou_merge_threshold: Minimum IoU to consider two same-class boxes as
+                             belonging to the same object
+
+    Returns:
+        Predictions with merged boxes
     """
     if len(predictions['boxes']) == 0:
         return predictions
 
-    class_names = list(predictions['class_names'])
     boxes = predictions['boxes']
+    labels = predictions['labels']
+    scores = predictions['scores']
+    class_names = predictions['class_names']
 
-    gc_indices = [i for i, name in enumerate(class_names)
-                  if name == 'grating_coupler']
+    # Group detections by label
+    unique_labels = set(labels)
+    merged_boxes = []
+    merged_labels = []
+    merged_scores = []
+    merged_names = []
 
-    if len(gc_indices) == 0:
+    for label_val in unique_labels:
+        mask = labels == label_val
+        cls_boxes = boxes[mask]
+        cls_scores = scores[mask]
+        cls_indices = np.where(mask)[0]
+
+        # Find connected clusters using IoU
+        n = len(cls_boxes)
+        visited = [False] * n
+        clusters = []
+
+        for i in range(n):
+            if visited[i]:
+                continue
+            # BFS to find all connected boxes
+            cluster = [i]
+            visited[i] = True
+            queue = [i]
+            while queue:
+                curr = queue.pop(0)
+                for j in range(n):
+                    if visited[j]:
+                        continue
+                    # Check if boxes overlap (IoU or simple intersection)
+                    b1 = cls_boxes[curr]
+                    b2 = cls_boxes[j]
+                    ix1 = max(b1[0], b2[0])
+                    iy1 = max(b1[1], b2[1])
+                    ix2 = min(b1[2], b2[2])
+                    iy2 = min(b1[3], b2[3])
+                    iw = max(0, ix2 - ix1)
+                    ih = max(0, iy2 - iy1)
+                    inter = iw * ih
+                    area1 = (b1[2]-b1[0]) * (b1[3]-b1[1])
+                    area2 = (b2[2]-b2[0]) * (b2[3]-b2[1])
+                    union = area1 + area2 - inter
+                    iou = inter / union if union > 0 else 0
+                    # Also check if one box is mostly inside the other
+                    min_area = min(area1, area2)
+                    containment = inter / min_area if min_area > 0 else 0
+                    if iou >= iou_merge_threshold or containment > 0.8:
+                        cluster.append(j)
+                        visited[j] = True
+                        queue.append(j)
+            clusters.append(cluster)
+
+        # Merge each cluster into a single bounding box
+        for cluster in clusters:
+            cluster_boxes = cls_boxes[cluster]
+            cluster_scores = cls_scores[cluster]
+            # Union bounding box
+            x1 = cluster_boxes[:, 0].min()
+            y1 = cluster_boxes[:, 1].min()
+            x2 = cluster_boxes[:, 2].max()
+            y2 = cluster_boxes[:, 3].max()
+            # Best score in cluster
+            best_score = cluster_scores.max()
+            best_idx = cls_indices[cluster[np.argmax(cluster_scores)]]
+
+            merged_boxes.append([x1, y1, x2, y2])
+            merged_labels.append(label_val)
+            merged_scores.append(best_score)
+            merged_names.append(class_names[best_idx])
+
+    if len(merged_boxes) == 0:
+        return {
+            'boxes': np.zeros((0, 4)),
+            'labels': np.array([], dtype=np.int64),
+            'scores': np.array([]),
+            'class_names': [],
+            'original_size': predictions['original_size'],
+        }
+
+    # Sort by score descending
+    order = np.argsort(merged_scores)[::-1]
+    return {
+        'boxes': np.array(merged_boxes)[order],
+        'labels': np.array(merged_labels)[order],
+        'scores': np.array(merged_scores)[order],
+        'class_names': [merged_names[i] for i in order],
+        'original_size': predictions['original_size'],
+    }
+
+
+def filter_predictions(predictions, min_box_area=400, max_box_area=None,
+                       min_score=None, max_aspect_ratio=30.0,
+                       merge_overlapping=True):
+    """
+    Post-processing filter to remove spurious detections and merge overlapping
+    same-class boxes.
+
+    Args:
+        predictions: Output from predict() or predict_tiled()
+        min_box_area: Minimum bounding box area in pixels to keep
+        max_box_area: Maximum bounding box area (None = no limit)
+        min_score: Additional confidence filter (None = no extra filter)
+        max_aspect_ratio: Maximum width/height or height/width ratio to keep.
+                          Rejects absurdly elongated merged boxes.
+        merge_overlapping: If True, merge overlapping same-class boxes
+
+    Returns:
+        Filtered predictions dictionary
+    """
+    if len(predictions['boxes']) == 0:
         return predictions
 
-    # Compute x-center for each GC detection
-    gc_x_centers = []
-    for i in gc_indices:
-        x_center = (boxes[i][0] + boxes[i][2]) / 2
-        gc_x_centers.append(x_center)
+    boxes = predictions['boxes']
+    labels = predictions['labels']
+    scores = predictions['scores']
+    class_names = predictions['class_names']
 
-    # Split by median x-center
-    median_x = np.median(gc_x_centers)
+    keep = []
+    for i, box in enumerate(boxes):
+        x1, y1, x2, y2 = box
+        w = x2 - x1
+        h = y2 - y1
+        area = w * h
 
-    for i, xc in zip(gc_indices, gc_x_centers):
-        if xc <= median_x:
-            class_names[i] = 'input_grating_coupler'
-        else:
-            class_names[i] = 'output_grating_coupler'
+        if area < min_box_area:
+            continue
+        if max_box_area is not None and area > max_box_area:
+            continue
+        if min_score is not None and scores[i] < min_score:
+            continue
+        # Reject absurdly elongated boxes (likely merge artifacts)
+        if max_aspect_ratio is not None and min(w, h) > 0:
+            aspect = max(w, h) / min(w, h)
+            if aspect > max_aspect_ratio:
+                continue
 
-    # If only one GC detection, keep it as the side it's on relative to image center
-    if len(gc_indices) == 1:
-        img_center_x = predictions['original_size'][0] / 2
-        if gc_x_centers[0] <= img_center_x:
-            class_names[gc_indices[0]] = 'input_grating_coupler'
-        else:
-            class_names[gc_indices[0]] = 'output_grating_coupler'
+        keep.append(i)
 
-    predictions['class_names'] = class_names
-    return predictions
+    if len(keep) == 0:
+        return {
+            'boxes': np.zeros((0, 4)),
+            'labels': np.array([], dtype=np.int64),
+            'scores': np.array([]),
+            'class_names': [],
+            'original_size': predictions['original_size'],
+        }
+
+    keep = np.array(keep)
+    filtered = {
+        'boxes': boxes[keep],
+        'labels': labels[keep],
+        'scores': scores[keep],
+        'class_names': [class_names[i] for i in keep],
+        'original_size': predictions['original_size'],
+    }
+
+    if merge_overlapping:
+        filtered = _merge_overlapping_boxes(filtered)
+
+    return filtered
 
 
-def draw_predictions(image_path, predictions, output_path=None):
+def draw_predictions(image_path, predictions, output_path=None,
+                     show_labels=True):
     """
     Draw bounding boxes on image.
 
@@ -273,6 +411,8 @@ def draw_predictions(image_path, predictions, output_path=None):
         image_path: Path to input image
         predictions: Output from predict()
         output_path: Path to save annotated image (optional)
+        show_labels: If True (default), draw class labels and confidence scores.
+                     If False, draw clean bounding boxes only.
 
     Returns:
         Annotated image (numpy array)
@@ -280,14 +420,18 @@ def draw_predictions(image_path, predictions, output_path=None):
     # Define colors for each class (RGB format)
     COLORS = {
         'heating_pad': (0, 255, 0),              # Green
-        'grating_coupler': (255, 0, 255),        # Magenta
         'input_grating_coupler': (255, 0, 0),    # Red
         'output_grating_coupler': (0, 0, 255),   # Blue
+        'grating_coupler': (255, 0, 255),        # Magenta
     }
 
     # Load image
     image = cv2.imread(str(image_path))
     image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+    # Scale line thickness based on image size
+    img_h, img_w = image.shape[:2]
+    thickness = max(2, int(min(img_h, img_w) / 400))
 
     # Draw each detection
     for box, label, score, class_name in zip(
@@ -297,30 +441,32 @@ def draw_predictions(image_path, predictions, output_path=None):
         predictions['class_names']
     ):
         x1, y1, x2, y2 = map(int, box)
-        color = COLORS.get(class_name, (128, 128, 128))
+        color = COLORS.get(class_name, (255, 0, 0))
 
         # Draw bounding box
-        cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+        cv2.rectangle(image, (x1, y1), (x2, y2), color, thickness)
 
-        # Draw label with background
-        label_text = f"{class_name}: {score:.2f}"
-        (text_width, text_height), baseline = cv2.getTextSize(
-            label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1
-        )
+        # Optionally draw label with background
+        if show_labels:
+            label_text = f"{class_name}: {score:.2f}"
+            font_scale = max(0.4, min(img_h, img_w) / 1500)
+            (text_width, text_height), baseline = cv2.getTextSize(
+                label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1
+            )
 
-        cv2.rectangle(
-            image,
-            (x1, y1 - text_height - baseline - 5),
-            (x1 + text_width, y1),
-            color,
-            -1
-        )
-        cv2.putText(
-            image, label_text,
-            (x1, y1 - 5),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5, (255, 255, 255), 1
-        )
+            cv2.rectangle(
+                image,
+                (x1, y1 - text_height - baseline - 5),
+                (x1 + text_width, y1),
+                color,
+                -1
+            )
+            cv2.putText(
+                image, label_text,
+                (x1, y1 - 5),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                font_scale, (255, 255, 255), 1
+            )
 
     # Save if output path provided
     if output_path:
@@ -373,7 +519,7 @@ def main():
                         help='Path to config file')
     parser.add_argument('--output', type=str, default='outputs/predictions',
                         help='Output directory for annotated images')
-    parser.add_argument('--threshold', type=float, default=0.3,
+    parser.add_argument('--threshold', type=float, default=0.5,
                         help='Confidence threshold')
     parser.add_argument('--no-tile', action='store_true',
                         help='Disable tiled inference (use whole-image resize instead)')
@@ -381,6 +527,10 @@ def main():
                         help='Tile size in pixels for tiled inference')
     parser.add_argument('--tile-overlap', type=float, default=0.2,
                         help='Overlap fraction between tiles (0..1)')
+    parser.add_argument('--no-labels', action='store_true',
+                        help='Hide class labels and confidence on output')
+    parser.add_argument('--min-box-area', type=int, default=400,
+                        help='Minimum bounding box area (px²) to keep')
     args = parser.parse_args()
 
     # Load config
@@ -441,6 +591,12 @@ def main():
                 nms_threshold=nms_threshold,
             )
 
+        # Post-processing: filter out small / spurious detections
+        predictions = filter_predictions(
+            predictions,
+            min_box_area=args.min_box_area,
+        )
+
         # Print results
         print(f"  Found {len(predictions['boxes'])} components:")
         for class_name, score in zip(predictions['class_names'], predictions['scores']):
@@ -455,7 +611,8 @@ def main():
 
         # Save annotated image
         output_path = output_dir / f"{img_file.stem}_detected{img_file.suffix}"
-        draw_predictions(img_file, predictions, output_path)
+        draw_predictions(img_file, predictions, output_path,
+                         show_labels=not args.no_labels)
 
 
 if __name__ == '__main__':

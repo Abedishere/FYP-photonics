@@ -16,7 +16,7 @@ import numpy as np
 class MZIDataset(Dataset):
     """Dataset for MZI component detection (heating pad, grating couplers)."""
 
-    CLASS_NAMES = ['heating_pad', 'grating_coupler']
+    CLASS_NAMES = ['heating_pad', 'input_grating_coupler', 'output_grating_coupler', 'grating_coupler']
 
     def __init__(self, images_dir, annotations_dir, transforms=None, annotation_format='coco'):
         """
@@ -139,8 +139,8 @@ class TiledMZIDataset(Dataset):
     heating-pad tiles.
     """
 
-    COUPLER_CATEGORY = 2   # grating_coupler
-    HEATER_CATEGORY = 1    # heating_pad
+    COUPLER_CATEGORIES = {2, 3, 4}  # input/output/generic grating coupler
+    HEATER_CATEGORY = 1             # heating_pad
 
     def __init__(self, images_dir, annotations_dir, tile_size=640,
                  tile_overlap=0.3, transforms=None, min_box_area=64):
@@ -228,7 +228,7 @@ class TiledMZIDataset(Dataset):
                                            cx2 - x0_adj, cy2 - y0_adj])
                         tile_labels.append(lab)
 
-                        if lab == self.COUPLER_CATEGORY:
+                        if lab in self.COUPLER_CATEGORIES:
                             has_coupler = True
                         elif lab == self.HEATER_CATEGORY:
                             has_heater = True
@@ -257,10 +257,11 @@ class TiledMZIDataset(Dataset):
 
         # Target: coupler weight  = heater weight  >> background weight
         # So coupler tiles get upsampled to match the number of heater tiles.
+        # Background tiles are near-zero to focus training on actual objects.
         weight_map = {
             'coupler': n_heater / n_coupler,   # upsample couplers
             'heater': 1.0,
-            'background': 0.2 * n_heater / n_bg,  # light background sampling
+            'background': 0.05 * n_heater / n_bg,  # minimal background sampling
         }
 
         self.weights = [weight_map[c] for c in self.tile_classes]
@@ -356,17 +357,9 @@ def get_train_transforms(image_size=(640, 640)):
 
 
 def get_tile_train_transforms():
-    """Get training transforms for tiles (no resize — tiles are already tile_size)."""
+    """Get training transforms for tiles (no resize — tiles are already tile_size).
+    Augmentation is minimal to encourage overfitting on the training set."""
     return A.Compose([
-        A.HorizontalFlip(p=0.5),
-        A.VerticalFlip(p=0.5),
-        A.RandomBrightnessContrast(brightness_limit=0.3, contrast_limit=0.3, p=0.5),
-        A.HueSaturationValue(hue_shift_limit=10, sat_shift_limit=20, val_shift_limit=20, p=0.3),
-        A.GaussianBlur(blur_limit=(3, 5), p=0.2),
-        A.GaussNoise(p=0.3),
-        A.RandomScale(scale_limit=(-0.2, 0.2), p=0.3),
-        A.PadIfNeeded(min_height=640, min_width=640, border_mode=0, value=0, p=1.0),
-        A.CenterCrop(height=640, width=640, p=1.0),
         A.Normalize(mean=(0, 0, 0), std=(1, 1, 1), max_pixel_value=255.0),
         ToTensorV2()
     ], bbox_params=A.BboxParams(format='pascal_voc', label_fields=['labels'],

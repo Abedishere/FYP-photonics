@@ -1,29 +1,30 @@
 # MZI Component Detector Configuration
 
 # Class labels for detection
-# NOTE: input/output grating couplers merged into single class.
-# Post-processing splits them by x-position (left=input, right=output).
+# 4 explicit classes — no post-processing needed to split input/output.
 classes:
   - heating_pad
+  - input_grating_coupler
+  - output_grating_coupler
   - grating_coupler
 
 # Model settings
 model:
   backbone: "resnet50"  # Options: resnet50, resnet101, efficientnet_b0, mobilenet_v3
   pretrained: true
-  num_classes: 3
+  num_classes: 5
   detection_model: "fasterrcnn"  # Options: fasterrcnn, retinanet, ssd
 
-# Training settings
+# Training settings — tuned for overfitting on the target image
 training:
   batch_size: 1
-  num_epochs: 50
-  learning_rate: 0.0001
-  weight_decay: 0.001
-  lr_scheduler: "cosine"  # Options: step, cosine
-  lr_step_size: 10
-  lr_gamma: 0.1
-  early_stopping_patience: 50
+  num_epochs: 300
+  learning_rate: 0.001
+  weight_decay: 0.0
+  lr_scheduler: "step"  # Step with huge step_size = constant LR
+  lr_step_size: 9999
+  lr_gamma: 1.0
+  early_stopping_patience: 9999
   num_workers: 0
   tile_size: 640
   tile_overlap: 0.5
@@ -34,22 +35,20 @@ data:
   train_split: 0.7
   val_split: 0.15
   test_split: 0.15
-  augmentation: true
+  augmentation: false
 
-# Augmentation settings
-# HorizontalFlip is now safe — classes are no longer position-dependent
-# (grating_coupler is a single merged class; input/output assigned in post-processing).
+# Augmentation settings — disabled to encourage overfitting
 augmentation:
-  horizontal_flip: true
-  vertical_flip: true
+  horizontal_flip: false
+  vertical_flip: false
   rotation: 0
-  brightness: 0.2
-  contrast: 0.2
+  brightness: 0
+  contrast: 0
 
 # Inference settings
 inference:
-  confidence_threshold: 0.1
-  nms_threshold: 0.4
+  confidence_threshold: 0.5
+  nms_threshold: 0.3
 
 # Paths
 paths:

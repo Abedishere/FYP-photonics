@@ -18,7 +18,9 @@ from torchvision.models import efficientnet_b0, EfficientNet_B0_Weights
 CLASS_NAMES = {
     0: 'background',
     1: 'heating_pad',
-    2: 'grating_coupler'
+    2: 'input_grating_coupler',
+    3: 'output_grating_coupler',
+    4: 'grating_coupler'
 }
 
 
@@ -41,10 +43,12 @@ def get_fasterrcnn_resnet50(num_classes=3, pretrained=True):
 
     model = fasterrcnn_resnet50_fpn_v2(weights=weights)
 
-    # Replace anchor generator with smaller sizes + elongated aspect ratios
-    # for grating couplers and heating pads.  FPN has 5 feature levels.
-    anchor_sizes = ((8,), (16,), (32,), (64,), (128,))
-    anchor_aspect_ratios = ((0.25, 0.5, 1.0, 2.0, 4.0),) * len(anchor_sizes)
+    # Replace anchor generator with sizes covering small heating pads (~40px)
+    # up to large bond pad arrays (~1000px+).  FPN has 5 feature levels.
+    # Aspect ratios include very elongated (0.1, 0.25) for wide/thin
+    # grating coupler arrays and bond pad rows.
+    anchor_sizes = ((16,), (32,), (64,), (128,), (256,))
+    anchor_aspect_ratios = ((0.1, 0.25, 0.5, 1.0, 2.0, 4.0),) * len(anchor_sizes)
     anchor_generator = AnchorGenerator(
         sizes=anchor_sizes,
         aspect_ratios=anchor_aspect_ratios,

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+__pycache__/
+*.pyc
+server/uploads/*
+server/results/*
+!server/uploads/.gitkeep
+!server/results/.gitkeep
