@@ -19,7 +19,7 @@ mzi_detector/outputs/checkpoints/*.pth
 
 # Local image assets and generated detector outputs
 images/
-mzi_detector/data/images/
+mzi_detector/data/
 mzi_detector/outputs/
 
 # OS
