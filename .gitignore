@@ -17,6 +17,11 @@ build/
 # Model checkpoints (large files)
 mzi_detector/outputs/checkpoints/*.pth
 
+# Local image assets and generated detector outputs
+images/
+mzi_detector/data/images/
+mzi_detector/outputs/
+
 # OS
 .DS_Store
 Thumbs.db
